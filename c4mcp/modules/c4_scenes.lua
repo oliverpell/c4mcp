@@ -41,15 +41,34 @@ function M.parse_scenes(xml)
         local name = sc:match("<name>(.-)</name>")
         if sid and name then
             name = xml_unescape(name)
-            local members, seen = {}, {}
-            for did in sc:gmatch("<device_id>(%d+)</device_id>") do
-                local n = tonumber(did)
-                if n and not seen[n] then seen[n] = true; members[#members + 1] = n end
+            local members, details, seen = {}, {}, {}
+            for m in sc:gmatch("<AdvSceneMember>(.-)</AdvSceneMember>") do
+                local n = tonumber(m:match("<device_id>(%d+)</device_id>"))
+                if n and not seen[n] then
+                    seen[n] = true
+                    members[#members + 1] = n
+                    local last
+                    for e in m:gmatch("<element>(.-)</element>") do last = e end
+                    last = last or ""
+                    details[#details + 1] = {
+                        id = n,
+                        level_tracking = tonumber(m:match("<track_level_tracking>(%d+)</track_level_tracking>")) or 0,
+                        color_tracking = tonumber(m:match("<track_color_tracking>(%d+)</track_color_tracking>")) or 0,
+                        final_level = tonumber(last:match("<level>(%d+)</level>")),
+                        color_enabled = last:match("<colorEnabled>(%a+)</colorEnabled>") == "True",
+                        color_x = tonumber(last:match("<colorX>([%d%.]+)</colorX>")),
+                        color_y = tonumber(last:match("<colorY>([%d%.]+)</colorY>")),
+                    }
+                end
             end
+            local tid = tonumber(sc:match("<toggle_id>(%d+)</toggle_id>"))
+            if tid == 65535 then tid = nil end
             scenes[#scenes + 1] = {
                 scene_id = sid,
                 name = name,
                 member_ids = members,
+                members = details,
+                toggle_id = tid,
                 toggle = name:lower():find("%(toggle%)") ~= nil,
             }
         end
@@ -68,6 +87,67 @@ local function ensure_loaded()
     else
         _agent_id, _scenes = nil, {}
     end
+end
+
+-- Per-light brightness tracking values (track_level_tracking), decoded on a
+-- real controller: 0 = not tracked, 2 = on (any level > 0), 4 = at the
+-- scene's final level. Other values (likely "off") are treated as unknown
+-- so no state is guessed.
+local TRACK_NONE, TRACK_ON, TRACK_FINAL = 0, 2, 4
+local LEVEL_TOLERANCE = 1
+local COLOR_TOLERANCE = 0.01
+
+--- Current brightness (0-100) and chromaticity of a light
+local function light_now(id, cache)
+    if cache[id] ~= nil then return cache[id] end
+    local now = false
+    local ok, vars = pcall(function() return C4:GetDeviceVariables(id) end)
+    if ok and type(vars) == "table" then
+        local v = {}
+        for _, x in pairs(vars) do if x and x.name then v[x.name] = x.value end end
+        local level = tonumber(v["Brightness Percent"]) or tonumber(v["LIGHT_LEVEL"])
+        if not level and v["LIGHT_STATE"] ~= nil then level = (tostring(v["LIGHT_STATE"]) == "1") and 100 or 0 end
+        local cx, cy
+        if v["Current Color Chromaticity"] then
+            cx, cy = tostring(v["Current Color Chromaticity"]):match("^%s*([%d%.]+)%s*,%s*([%d%.]+)")
+        end
+        now = { level = level, x = tonumber(cx), y = tonumber(cy) }
+    end
+    cache[id] = now
+    return now
+end
+
+--- Is a tracking scene active? Returns true/false, or nil (+ reason) when
+-- Control4 has no state for it (no tracked lights) or a value is unknown.
+function M.scene_active(scene, cache)
+    cache = cache or {}
+    local tracked = 0
+    for _, m in ipairs(scene.members or {}) do
+        local lt, ct = m.level_tracking, m.color_tracking
+        if lt ~= TRACK_NONE or ct ~= 0 then
+            local now = light_now(m.id, cache)
+            if not now or now.level == nil then return nil, "level unavailable for light " .. m.id end
+            if lt == TRACK_ON then
+                tracked = tracked + 1
+                if now.level <= 0 then return false end
+            elseif lt == TRACK_FINAL then
+                tracked = tracked + 1
+                if m.final_level == nil then return nil, "no final level for light " .. m.id end
+                if math.abs(now.level - m.final_level) > LEVEL_TOLERANCE then return false end
+            elseif lt ~= TRACK_NONE then
+                return nil, "unknown tracking mode " .. lt .. " on light " .. m.id
+            end
+            if ct ~= 0 and m.color_enabled and m.color_x and m.color_y then
+                tracked = tracked + 1
+                if not now.x or not now.y then return nil, "color unavailable for light " .. m.id end
+                if math.abs(now.x - m.color_x) > COLOR_TOLERANCE or math.abs(now.y - m.color_y) > COLOR_TOLERANCE then
+                    return false
+                end
+            end
+        end
+    end
+    if tracked == 0 then return nil, "not a tracking scene" end
+    return true
 end
 
 --- Rooms of a scene's member lights (names, sorted, unique)
@@ -131,6 +211,7 @@ end
 function M.list_scenes(room_filter)
     ensure_loaded()
     local out = {}
+    local cache = {}
     local rq = room_filter and norm(room_filter) or nil
     for _, sc in ipairs(_scenes) do
         local rooms = scene_rooms(sc)
@@ -143,8 +224,12 @@ function M.list_scenes(room_filter)
             end
         end
         if keep then
+            local active, why = M.scene_active(sc, cache)
+            local tog = sc.toggle_id and M.get_scene_by_id(sc.toggle_id)
             out[#out + 1] = { scene_id = sc.scene_id, name = sc.name, rooms = rooms,
-                light_count = #sc.member_ids, toggle = sc.toggle or nil }
+                light_count = #sc.member_ids, toggle = sc.toggle or nil,
+                active = active, active_note = (active == nil and why ~= "not a tracking scene") and why or nil,
+                toggle_scene = tog and tog.name or nil }
         end
     end
     return out
@@ -159,7 +244,7 @@ local function err(text) return { content = {{ type = "text", text = "Error: " .
 
 function M.register_scene_tools(mcp_server)
     mcp_server:register_tool("get_scenes", {
-        description = "List Control4 lighting scenes (Advanced Lighting). Scenes are house-wide; rooms are derived from the lights each scene controls. Optional room filters by those rooms. Scenes named '(Toggle)' are keypad toggle variants; prefer the plain scene.",
+        description = "List Control4 lighting scenes (Advanced Lighting) with whether each is active (tracking scenes only; null otherwise) and its toggle scene. Scenes are house-wide; rooms are derived from the lights each scene controls. Optional room filters by those rooms. Prefer plain scenes over '(Toggle)' variants.",
         inputSchema = {
             type = "object",
             properties = {
@@ -169,11 +254,12 @@ function M.register_scene_tools(mcp_server)
     }, function(args)
         if not M.agent_id() then return err("No Advanced Lighting agent found in this project") end
         return { scenes = M.list_scenes(args.room),
-            note = "Control4 does not report whether a non-tracking scene is currently active." }
+            note = "active is computed like Control4 does for tracking scenes (tracked lights at their scene condition). "
+                .. "It is null for scenes that don't track their lights. toggle_scene is what runs when the scene is deactivated." }
     end, "read")
 
     mcp_server:register_tool("control_scene", {
-        description = "Activate or deactivate a Control4 lighting scene by name (e.g. scene=\"Movie\") or scene_id. Use this for requests like 'movie time' or 'goodnight' instead of setting lights one by one. deactivate only clears the scene's active state; it does not restore lights for non-tracking scenes.",
+        description = "Activate or deactivate a Control4 lighting scene by name (e.g. scene=\"Movie\") or scene_id. Use this for requests like 'movie time' or 'goodnight' instead of setting lights one by one. deactivate is like tapping an active scene in the app: Control4 runs the scene's toggle scene if it has one (usually turning lights off); without a toggle scene, deactivate changes no lights.",
         inputSchema = {
             type = "object",
             properties = {
@@ -202,8 +288,18 @@ function M.register_scene_tools(mcp_server)
         end
         local cmd = action == "activate" and "ACTIVATE_SCENE" or "DEACTIVATE_SCENE"
         C4:SendToDevice(agent, cmd, { SCENE_ID = tostring(sc.scene_id) })
-        local verb = action == "activate" and "activated" or "deactivated"
-        return { content = {{ type = "text", text = "Scene " .. verb .. ": " .. sc.name .. " (scene " .. sc.scene_id .. ")." }}, isError = false }
+        local text
+        if action == "activate" then
+            text = "Scene activated: " .. sc.name .. " (scene " .. sc.scene_id .. ")."
+        else
+            local tog = sc.toggle_id and M.get_scene_by_id(sc.toggle_id)
+            if tog then
+                text = "Scene deactivated: " .. sc.name .. ". Control4 runs its toggle scene \"" .. tog.name .. "\"."
+            else
+                text = "Scene deactivated: " .. sc.name .. ". It has no toggle scene, so no lights were changed."
+            end
+        end
+        return { content = {{ type = "text", text = text }}, isError = false }
     end, "write")
 end
 
