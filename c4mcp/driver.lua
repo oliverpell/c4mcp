@@ -244,6 +244,46 @@ local function refresh_devices()
     sync_default_blocklist(false)
 end
 
+--------------------------------------------------------------------------------
+-- Auto-refresh on project changes
+--------------------------------------------------------------------------------
+
+-- Director fires these when items are added, removed or renamed in Composer,
+-- and OnPIP ("Refresh Navigators") when bindings, names, media or navigator
+-- settings change. Several usually fire together, so refreshes are debounced.
+local PROJECT_EVENTS = { "OnItemAdded", "OnItemRemoved", "OnItemNameChanged", "OnPIP" }
+local REFRESH_DELAY_MS = 5000
+local _refresh_timer = nil
+
+local function schedule_refresh()
+    if _refresh_timer then _refresh_timer:Cancel() end
+    _refresh_timer = C4:SetTimer(REFRESH_DELAY_MS, function()
+        _refresh_timer = nil
+        local ok, err = pcall(refresh_devices)
+        if ok then
+            C4:ErrorLog("[c4mcp] Device cache refreshed after project change")
+        else
+            C4:ErrorLog("[c4mcp] Auto-refresh failed: " .. tostring(err))
+        end
+    end, false)
+end
+
+local function register_project_events()
+    local events = C4SystemEvents or {}
+    for _, name in ipairs(PROJECT_EVENTS) do
+        local id = events[name]
+        if id then
+            pcall(C4.RegisterSystemEvent, C4, id, 0)
+        else
+            C4:ErrorLog("[c4mcp] System event " .. name .. " not available")
+        end
+    end
+end
+
+function OnSystemEvent(data)
+    schedule_refresh()
+end
+
 local migrate_api_keys  -- defined with the key management commands below
 
 --- Blank Last Generated Key everywhere it is copied, including TestBridge's
@@ -265,6 +305,7 @@ function OnDriverLateInit()
     refresh_devices()
     start_server()
     start_watchdog()
+    register_project_events()
     C4:ErrorLog("[c4mcp] OnDriverLateInit complete")
 end
 
