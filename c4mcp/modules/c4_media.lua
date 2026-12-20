@@ -16,6 +16,7 @@ local ROOM_VAR = {
     CURRENT_SELECTED_DEVICE = 1000,
     CURRENT_AUDIO_DEVICE    = 1001,
     CURRENT_VIDEO_DEVICE    = 1002,
+    CURRENT_VIDEO_PATH      = 1008,
     POWER_STATE             = 1010,
     CURRENT_VOLUME          = 1011,
     HAS_DISCRETE_VOLUME     = 1016,
@@ -147,6 +148,45 @@ local function get_device_stations(device_id)
 end
 
 --------------------------------------------------------------------------------
+-- Video Path
+--------------------------------------------------------------------------------
+
+--- Name a device in a video path. Many devices (e.g. a Roku) have several
+-- proxies; if this one isn't a room source itself, use the room source that
+-- shares its parent driver (so proxy 1941 reads as "Roku 1").
+local function path_device_name(room_id, id)
+    local dev = c4_home.get_device(id)
+    for _, src in ipairs(c4_home.get_room_sources(room_id)) do
+        if src.id == id then return src.name end
+    end
+    if dev and dev.parent_id then
+        for _, src in ipairs(c4_home.get_room_sources(room_id)) do
+            local sdev = c4_home.get_device(src.id)
+            if sdev and sdev.parent_id == dev.parent_id then return src.name end
+        end
+    end
+    return (dev and dev.name) or ("Device " .. id)
+end
+
+--- Parse CURRENT_VIDEO_PATH into [{id, name}], source first, display last
+local function parse_video_path(room_id, path_xml)
+    local path = {}
+    if not path_xml or path_xml == "" then return path end
+    local seen = {}
+    for id in tostring(path_xml):gmatch("<device>%s*<id>(%d+)</id>") do
+        local n = tonumber(id)
+        if n and not seen[n] then
+            seen[n] = true
+            path[#path + 1] = { id = n, name = path_device_name(room_id, n) }
+        end
+    end
+    return path
+end
+
+local VIDEO_NOTE = "Shows what was last selected through Control4. App or channel changes made "
+    .. "with the device's own remote are not tracked."
+
+--------------------------------------------------------------------------------
 -- Room Media Status Builder
 --------------------------------------------------------------------------------
 
@@ -189,6 +229,17 @@ local function build_room_media_status(room_id, session_map)
     local now_playing = nil
     if power then
         now_playing = c4_home.parse_now_playing(rv[ROOM_VAR.CURRENT_MEDIA_INFO])
+    end
+
+    -- Video: which physical device Director routed the selection through
+    local video_path, playing_on, video_note = nil, nil, nil
+    if power and media_type == "video" then
+        video_path = parse_video_path(room_id, rv[ROOM_VAR.CURRENT_VIDEO_PATH])
+        if #video_path == 0 then video_path = nil end
+        if video_path and #video_path >= 2 and video_path[2].name ~= video_path[1].name then
+            playing_on = video_path[2].name
+        end
+        video_note = VIDEO_NOTE
     end
 
     -- Volume
@@ -274,6 +325,9 @@ local function build_room_media_status(room_id, session_map)
         media_type = media_type,
         volume = volume,
         now_playing = now_playing,
+        playing_on = playing_on,
+        video_path = video_path,
+        video_note = video_note,
         session = session,
         available_sources = sources,
         controls = { actions = actions },
@@ -448,7 +502,7 @@ end
 function M.register_media_tools(mcp_server)
     -- get_media
     mcp_server:register_tool("get_media", {
-        description = "Get media/entertainment status for rooms. Returns what's playing, volume, available sources (with broadcast audio stations/favorites for streaming services), and controls. Use station mediaid values with select_station action.",
+        description = "Get media/entertainment status for rooms. Returns what's playing, volume, available sources (with broadcast audio stations/favorites for streaming services), and controls. Use station mediaid values with select_station action. For video, playing_on names the physical device the selection runs on (e.g. which Roku) and video_path lists the full route; Control4 does not track app changes made with the device's own remote.",
         inputSchema = {
             type = "object",
             properties = {
