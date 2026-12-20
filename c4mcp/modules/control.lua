@@ -91,6 +91,9 @@ function M.validate_write_access(device_id)
     if not dev then
         return { ok = false, error = "Device " .. tostring(device_id) .. " not found" }
     end
+    if c4_home.is_hidden(device_id) then
+        return { ok = false, error = "Device " .. tostring(device_id) .. " (" .. dev.name .. ") is hidden from the Control4 navigators, so it can't be controlled here" }
+    end
     if not M.is_write_allowed(device_id) then
         return { ok = false, error = "Device " .. tostring(device_id) .. " (" .. dev.name .. ") is blocked by the driver's Write Control setting. Only the home owner can allow it, in Composer Pro" }
     end
@@ -126,6 +129,9 @@ end
 -- @param device_id number
 -- @return boolean, string|nil ok, or false + error message
 function M.check_command_target(device_id)
+    if c4_home.is_hidden(device_id) then
+        return false, "Device " .. tostring(device_id) .. " is hidden from the Control4 navigators, so it can't be controlled here"
+    end
     if c4_home.get_device(device_id) then
         if M.is_write_allowed(device_id) then return true end
         return false, "Device " .. tostring(device_id) .. " is blocked by the driver's Write Control setting. Only the home owner can allow it, in Composer Pro"
@@ -133,6 +139,11 @@ function M.check_command_target(device_id)
     local children = c4_home.get_child_devices(device_id)
     if #children == 0 then
         return false, "Device " .. tostring(device_id) .. " is not a device this driver can command"
+    end
+    for _, child_id in ipairs(children) do
+        if c4_home.is_hidden(child_id) then
+            return false, "Device " .. tostring(device_id) .. " is blocked: its driver also controls a device that is hidden from the Control4 navigators"
+        end
     end
     if _write_mode == "Allow All" then return true end
     for _, child_id in ipairs(children) do
