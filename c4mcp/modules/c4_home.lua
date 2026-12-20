@@ -11,6 +11,8 @@ local _rooms = {}     -- {[roomId] = {id, name, floor}}
 local _devices = {}   -- {[deviceId] = {id, name, type, room_id, room_name, driver_name}}
 local _children = {}  -- {[parentId] = {proxyId, ...}} every proxy under each parent device
 local _scale = "C"    -- Temperature scale from project
+local _hidden = {}    -- {[proxyId] = true} hidden from every room's navigator
+local _respect_visibility = true  -- hide/block navigator-hidden devices
 -- Media source caches (built in refresh_cache)
 local _room_sources = {}  -- {[roomId] = {sources=[], listen_ids={}, watch_ids={}}}
 local _media_rooms = {}   -- {[roomId] = true} for rooms with non-empty source lists
@@ -119,9 +121,11 @@ function M.refresh_cache()
     _rooms = {}
     _devices = {}
     _children = {}
+    _hidden = {}
 
     local xml = C4:GetProjectItems()
     if not xml or xml == "" then return end
+    _hidden = M.parse_navigator_visibility(xml)
 
     local tree = C4:ParseXml(xml)
     if not tree then return end
@@ -542,13 +546,72 @@ end
 --- List devices with optional filtering
 -- @param opts table {room_id, device_type}
 -- @return table Array of device info
+--------------------------------------------------------------------------------
+-- Navigator Visibility
+--------------------------------------------------------------------------------
+
+--- Find devices hidden from every room's navigator.
+-- Each room item carries XML-escaped ordered lists (e.g. OrderedLightList) with
+-- an entry per device: <device><deviceid>N</deviceid><order>n</order><hidden>0|1</hidden></device>.
+-- The flag is per room; a device the owner has hidden is hidden in every list,
+-- while a visible one is <hidden>0</hidden> in at least one room. A device is
+-- treated as hidden only if it appears in some list and is never shown.
+-- @param xml string Raw C4:GetProjectItems() output
+-- @return table {[deviceId] = true} for hidden devices
+function M.parse_navigator_visibility(xml)
+    local seen, shown = {}, {}
+    local function scan(open_id, close_id, open_h, close_h, close_dev)
+        local pos = 1
+        while true do
+            local s, e, id = xml:find(open_id .. "(%d+)" .. close_id, pos)
+            if not s then break end
+            pos = e + 1
+            local stop = xml:find(close_dev, pos, true)
+            if stop and stop - pos < 400 then
+                local entry = xml:sub(pos, stop - 1)
+                local h = entry:match(open_h .. "(%d)" .. close_h)
+                if h then
+                    local n = tonumber(id)
+                    seen[n] = true
+                    if h == "0" then shown[n] = true end
+                end
+            end
+        end
+    end
+    scan("&lt;deviceid&gt;", "&lt;/deviceid&gt;", "&lt;hidden&gt;", "&lt;/hidden&gt;", "&lt;/device&gt;")
+    scan("&amp;lt;deviceid&amp;gt;", "&amp;lt;/deviceid&amp;gt;", "&amp;lt;hidden&amp;gt;", "&amp;lt;/hidden&amp;gt;", "&amp;lt;/device&amp;gt;")
+    local hidden = {}
+    for id in pairs(seen) do
+        if not shown[id] then hidden[id] = true end
+    end
+    return hidden
+end
+
+--- Turn navigator-visibility filtering on or off ("Respect Navigator Visibility")
+function M.set_respect_visibility(on)
+    _respect_visibility = on and true or false
+end
+
+--- Is this device hidden from every navigator (and visibility is respected)?
+function M.is_hidden(deviceId)
+    return _respect_visibility and _hidden[tonumber(deviceId)] == true
+end
+
+--- Number of hidden devices found in the project (for status/debug)
+function M.hidden_count()
+    local n = 0
+    for _ in pairs(_hidden) do n = n + 1 end
+    return n
+end
+
 function M.list_devices(opts)
     opts = opts or {}
     local result = {}
     for _, dev in pairs(_devices) do
         -- Only include devices with recognized non-media types
         -- (media devices controlled via get_media/control_media, unknown types excluded)
-        if dev.type and dev.type ~= "media" then
+        -- Devices hidden from every navigator are skipped when visibility is respected
+        if dev.type and dev.type ~= "media" and not M.is_hidden(dev.id) then
             local match = true
             if opts.room_id and dev.room_id ~= opts.room_id then match = false end
             if opts.device_type and dev.type ~= opts.device_type then match = false end
@@ -771,6 +834,9 @@ function M.register_read_tools(mcp_server)
         if args.device_id ~= nil then
             local device_id = tonumber(args.device_id)
             local dev = M.get_device(device_id)
+            if dev and M.is_hidden(device_id) then
+                return { content = {{ type = "text", text = "Error: Device " .. tostring(device_id) .. " is hidden from the Control4 navigators, so it is not available here" }}, isError = true }
+            end
             if not dev then
                 return { content = {{ type = "text", text = "Error: Device " .. tostring(device_id) .. " not found" }}, isError = true }
             end
@@ -947,7 +1013,7 @@ function M.register_resources(mcp_server)
     mcp_server:register_resource_template("c4://devices/{device_id}", "Device", "Device details", function(uri, device_id_str)
         local device_id = tonumber(device_id_str)
         local dev = M.get_device(device_id)
-        if not dev then error("Device not found: " .. tostring(device_id)) end
+        if not dev or M.is_hidden(device_id) then error("Device not found: " .. tostring(device_id)) end
         local state = M.get_device_state(device_id)
         return { device = dev, state = state }
     end)

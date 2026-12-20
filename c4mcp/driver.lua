@@ -261,6 +261,7 @@ function OnDriverLateInit()
     migrate_api_keys()
     device_config.load_config(Properties["Device Profiles"] or "")
     control_mod.set_write_control_mode(Properties["Write Control Mode"] or "Blocklist")
+    c4_home.set_respect_visibility((Properties["Respect Navigator Visibility"] or "Yes") ~= "No")
     apply_write_control_devices(Properties["Write Control Devices"])
     refresh_devices()
     start_server()
@@ -281,6 +282,10 @@ ON_PROPERTY_CHANGED["Last Generated Key"] = function(value)
     if value ~= "" then
         C4:UpdateProperty("Last Generated Key", "")
     end
+end
+
+ON_PROPERTY_CHANGED["Respect Navigator Visibility"] = function(value)
+    c4_home.set_respect_visibility((value or "Yes") ~= "No")
 end
 
 ON_PROPERTY_CHANGED["Transport"] = function()
