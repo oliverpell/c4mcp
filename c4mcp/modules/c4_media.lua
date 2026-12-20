@@ -121,6 +121,9 @@ local function discover_stations_uncached(device_id)
                 mediaid = nid,
                 name = name or ("Station " .. nid),
                 station_id = stationId,
+                -- Optional display fields, used when replaying via the MSP driver
+                subtitle = ok3 and type(info) == "table" and (info.description or info.genre or info.album) or nil,
+                image = ok3 and type(info) == "table" and (info.image or info.img) or nil,
             }
         end
     end
@@ -144,6 +147,48 @@ local function get_device_stations(device_id)
     local stations = discover_stations_uncached(device_id)
     _station_cache[device_id] = { stations = stations, timestamp = now }
     return stations
+end
+
+--- Find which media-service source in a room owns a station mediaid
+-- @return number|nil source device id, table|nil station record
+local function find_station_owner(room_id, mediaid)
+    for _, src in ipairs(c4_home.get_room_sources(room_id)) do
+        local dev = c4_home.get_device(src.id)
+        if dev and dev.c4i == "media_service.c4i" then
+            for _, st in ipairs(get_device_stations(src.id)) do
+                if st.mediaid == mediaid then return src.id, st end
+            end
+        end
+    end
+    return nil, nil
+end
+
+--- Should this media-service driver be started with PLAY_RECENT?
+-- SELECT_AUDIO_MEDIA on a SiriusXM favorite only switches the room's stored
+-- metadata for app-only channels (e.g. 713 RockBar); the SiriusXM driver never
+-- tunes. The Control4 app plays favorites by sending PLAY_RECENT to the driver,
+-- which tunes every channel type. Other services keep SELECT_AUDIO_MEDIA until
+-- their PLAY_RECENT payload format is verified.
+local function uses_play_recent(device_id)
+    local dev = c4_home.get_device(device_id)
+    if not dev then return false end
+    local s = string.lower((dev.name or "") .. " " .. (dev.driver_name or ""))
+    return s:find("sirius", 1, true) ~= nil
+end
+
+--- Build the PLAY_RECENT params the Control4 app sends to an MSP driver
+local function play_recent_params(room_id, owner_id, station)
+    local info = {
+        container = {
+            id = tostring(station.station_id),
+            itemType = "Channel",
+            title = station.name,
+            subtitle = station.subtitle,
+            image = station.image,
+        },
+        driverId = owner_id,
+    }
+    return { rooms = tostring(room_id), info = C4:Base64Encode(C4:JsonEncode(info)) }
 end
 
 --------------------------------------------------------------------------------
@@ -342,6 +387,20 @@ local function dispatch_action(room_id, action, params, send_fn)
         if not mediaid then
             return nil, "mediaid is required for select_station (numeric station ID)"
         end
+        local method = params.method or "auto"
+        if method ~= "auto" and method ~= "recent" and method ~= "media" then
+            return nil, "method must be auto, recent or media"
+        end
+        if method ~= "media" then
+            local owner_id, station = find_station_owner(room_id, mediaid)
+            if method == "recent" and not owner_id then
+                return nil, "Station " .. mediaid .. " not found in this room's streaming sources"
+            end
+            if owner_id and (method == "recent" or uses_play_recent(owner_id)) then
+                send_fn(owner_id, "PLAY_RECENT", play_recent_params(room_id, owner_id, station))
+                return "station selected (mediaid " .. mediaid .. ", " .. station.name .. ")"
+            end
+        end
         send_fn(room_id, "SELECT_AUDIO_MEDIA", {
             deselect = "0",
             type = "BROADCAST_AUDIO",
@@ -504,7 +563,7 @@ function M.register_media_tools(mcp_server)
                 },
                 params = {
                     type = "object",
-                    description = "Action parameters. set_volume: {level: 0-100}. volume_up/down: {step: 1-20, default 5}. select_source: {device_id: N}. join_session: {source_room_id: N}. set_channel: {channel: N}. select_station: {mediaid: N}.",
+                    description = "Action parameters. set_volume: {level: 0-100}. volume_up/down: {step: 1-20, default 5}. select_source: {device_id: N}. join_session: {source_room_id: N}. set_channel: {channel: N}. select_station: {mediaid: N, method: optional auto|recent|media; auto plays SiriusXM via its driver, others via the room}.",
                 },
             },
             required = {"room_id", "action"},
