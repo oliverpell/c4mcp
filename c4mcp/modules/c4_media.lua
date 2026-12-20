@@ -285,6 +285,15 @@ end
 --------------------------------------------------------------------------------
 
 -- Simple transport actions: action_name → C4 command
+-- Rating commands sent to media-service (MSP) drivers. Navigators send these
+-- to the service driver itself (e.g. Pandora Premium receives ThumbDown with
+-- ROOMID/LOCALE/SEQ/NAVID), not to the room.
+local THUMB_COMMANDS = {
+    thumbs_up = "ThumbUp",
+    thumbs_down = "ThumbDown",
+}
+local _thumb_seq = 0
+
 local SIMPLE_ACTIONS = {
     play = "PLAY",
     pause = "PAUSE",
@@ -334,6 +343,28 @@ local function dispatch_action(room_id, action, params, send_fn)
         end
         send_fn(room_id, "SET_CHANNEL", { CHANNEL = tostring(channel) })
         return "channel set to " .. tostring(channel)
+    end
+
+    -- thumbs_up / thumbs_down: rate the current track on the playing streaming service
+    if THUMB_COMMANDS[action] then
+        local power = C4:GetDeviceVariable(room_id, ROOM_VAR.POWER_STATE)
+        local msp_id = tonumber(C4:GetDeviceVariable(room_id, ROOM_VAR.PLAYING_AUDIO_DEVICE)) or 0
+        if power ~= "1" or msp_id == 0 then
+            return nil, "Room is not playing a streaming service"
+        end
+        local dev = c4_home.get_device(msp_id)
+        if not dev or dev.c4i ~= "media_service.c4i" then
+            local name = dev and dev.name or tostring(msp_id)
+            return nil, "Current source (" .. name .. ") does not support thumbs up/down"
+        end
+        _thumb_seq = _thumb_seq + 1
+        send_fn(msp_id, THUMB_COMMANDS[action], {
+            ROOMID = tostring(room_id),
+            LOCALE = "en_US",
+            SEQ = tostring(_thumb_seq),
+            NAVID = "c4mcp",
+        })
+        return action .. " sent to " .. (dev.name or tostring(msp_id))
     end
 
     -- select_station (broadcast audio like TuneIn — requires mediaid from station discovery)
@@ -492,14 +523,14 @@ function M.register_media_tools(mcp_server)
 
     -- control_media
     mcp_server:register_tool("control_media", {
-        description = "Control media playback and volume in a room. Actions: play, pause, play_pause, stop, skip_fwd, skip_rev, set_volume, volume_up, volume_down, mute, unmute, mute_toggle, room_off, select_source, join_session, set_channel, channel_up, channel_down, select_station.",
+        description = "Control media playback and volume in a room. Actions: play, pause, play_pause, stop, skip_fwd, skip_rev, set_volume, volume_up, volume_down, mute, unmute, mute_toggle, room_off, select_source, join_session, set_channel, channel_up, channel_down, select_station, thumbs_up, thumbs_down (rate the current track on streaming services that support it, e.g. Pandora).",
         inputSchema = {
             type = "object",
             properties = {
                 room_id = { description = "Target room ID (number), or \"all\" for all media-capable rooms" },
                 action = {
                     type = "string",
-                    enum = {"play", "pause", "play_pause", "stop", "skip_fwd", "skip_rev", "set_volume", "volume_up", "volume_down", "mute", "unmute", "mute_toggle", "room_off", "select_source", "join_session", "set_channel", "channel_up", "channel_down", "select_station"},
+                    enum = {"play", "pause", "play_pause", "stop", "skip_fwd", "skip_rev", "set_volume", "volume_up", "volume_down", "mute", "unmute", "mute_toggle", "room_off", "select_source", "join_session", "set_channel", "channel_up", "channel_down", "select_station", "thumbs_up", "thumbs_down"},
                     description = "Media action to perform",
                 },
                 params = {
@@ -524,7 +555,8 @@ function M.register_media_tools(mcp_server)
         if args.room_id == "all" then
             -- Reject actions that require per-room device/session context.
             -- set_channel is allowed (same channel to all rooms is reasonable).
-            if args.action == "select_source" or args.action == "join_session" or args.action == "select_station" then
+            if args.action == "select_source" or args.action == "join_session" or args.action == "select_station"
+                or THUMB_COMMANDS[args.action] then
                 return { content = {{ type = "text", text = "Error: " .. args.action .. " requires a specific room_id, cannot use 'all'" }}, isError = true }
             end
             local media_rooms = c4_home.list_media_rooms()
