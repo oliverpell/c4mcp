@@ -5,6 +5,7 @@
 local c4_home = require("modules.c4_home")
 local control_mod = require("modules.control")
 local c4_media = require("modules.c4_media")
+local c4_scenes = require("modules.c4_scenes")
 local device_config = require("modules.device_config")
 require("modules.device_types")  -- load type handler registry
 local mcp_server_mod = require("modules.mcp_server")
@@ -53,6 +54,7 @@ local function build_mcp_server()
     c4_home.register_resources(_mcp)
     control_mod.register_control_tools(_mcp)
     c4_media.register_media_tools(_mcp)
+    c4_scenes.register_scene_tools(_mcp)
     return _mcp
 end
 
