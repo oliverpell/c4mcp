@@ -153,8 +153,13 @@ end
 --- Build media status for a single room
 -- @param room_id number
 -- @param session_map table|nil Optional room→session map from fetch_session_map()
+-- @param opts table|nil {include_stations = bool, source_id = number}
+--   Stations are omitted by default (only station_count is returned) to keep
+--   replies small. include_stations lists stations for every source;
+--   source_id lists stations for that one source only.
 -- @return table Media status object
-local function build_room_media_status(room_id, session_map)
+local function build_room_media_status(room_id, session_map, opts)
+    opts = opts or {}
     local room = c4_home.get_room(room_id)
     if not room then return nil, "Room " .. tostring(room_id) .. " not found" end
 
@@ -260,7 +265,11 @@ local function build_room_media_status(room_id, session_map)
         if dev and dev.c4i == "media_service.c4i" then
             local stations = get_device_stations(src.id)
             if #stations > 0 then
-                enriched.stations = stations
+                if opts.include_stations or opts.source_id == src.id then
+                    enriched.stations = stations
+                else
+                    enriched.station_count = #stations
+                end
             end
         end
         sources[#sources + 1] = enriched
@@ -448,14 +457,24 @@ end
 function M.register_media_tools(mcp_server)
     -- get_media
     mcp_server:register_tool("get_media", {
-        description = "Get media/entertainment status for rooms. Returns what's playing, volume, available sources (with broadcast audio stations/favorites for streaming services), and controls. Use station mediaid values with select_station action.",
+        description = "Get media/entertainment status for rooms. Returns what's playing, volume, available sources, and controls. Streaming sources with saved stations/favorites show a station_count; to list their stations (with the mediaid values needed for select_station), pass source_id for one source or include_stations=true for all.",
         inputSchema = {
             type = "object",
             properties = {
                 room_id = { type = "number", description = "Room ID. Omit to get all media-capable rooms." },
+                source_id = { type = "number", description = "Optional: list stations/favorites for this source device ID only (e.g. the SiriusXM source id from available_sources)." },
+                include_stations = { type = "boolean", description = "Optional: list stations/favorites for every streaming source. Can be large; prefer source_id." },
             },
         },
     }, function(args)
+        local opts = {
+            include_stations = args.include_stations == true,
+            source_id = tonumber(args.source_id),
+        }
+        if args.source_id ~= nil and not opts.source_id then
+            return { content = {{ type = "text", text = "Error: source_id must be a number" }}, isError = true }
+        end
+
         -- Fetch session map once for all rooms
         local session_map = fetch_session_map()
 
@@ -471,7 +490,14 @@ function M.register_media_tools(mcp_server)
                 end
                 return { content = {{ type = "text", text = "Error: Room " .. room.name .. " (" .. room_id .. ") is not media-capable" }}, isError = true }
             end
-            local status, err = build_room_media_status(room_id, session_map)
+            if opts.source_id and not c4_home.is_room_source(room_id, opts.source_id) then
+                local names = {}
+                for _, s in ipairs(c4_home.get_room_sources(room_id)) do
+                    names[#names + 1] = s.name .. " (" .. s.id .. ")"
+                end
+                return { content = {{ type = "text", text = "Error: Source " .. opts.source_id .. " is not available in this room. Available: " .. table.concat(names, ", ") }}, isError = true }
+            end
+            local status, err = build_room_media_status(room_id, session_map, opts)
             if not status then
                 return { content = {{ type = "text", text = "Error: " .. err }}, isError = true }
             end
@@ -482,7 +508,7 @@ function M.register_media_tools(mcp_server)
         local media_rooms = c4_home.list_media_rooms()
         local result = {}
         for _, room_id in ipairs(media_rooms) do
-            local status = build_room_media_status(room_id, session_map)
+            local status = build_room_media_status(room_id, session_map, opts)
             if status then
                 result[#result + 1] = status
             end
@@ -504,7 +530,7 @@ function M.register_media_tools(mcp_server)
                 },
                 params = {
                     type = "object",
-                    description = "Action parameters. set_volume: {level: 0-100}. volume_up/down: {step: 1-20, default 5}. select_source: {device_id: N}. join_session: {source_room_id: N}. set_channel: {channel: N}. select_station: {mediaid: N}.",
+                    description = "Action parameters. set_volume: {level: 0-100}. volume_up/down: {step: 1-20, default 5}. select_source: {device_id: N}. join_session: {source_room_id: N}. set_channel: {channel: N}. select_station: {mediaid: N} (get mediaid values from get_media with source_id).",
                 },
             },
             required = {"room_id", "action"},
