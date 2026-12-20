@@ -241,6 +241,7 @@ end
 
 local function refresh_devices()
     c4_home.refresh_cache()
+    c4_media.clear_station_cache()
     sync_default_blocklist(false)
 end
 

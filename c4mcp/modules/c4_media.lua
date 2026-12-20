@@ -85,9 +85,19 @@ M.parse_queue_status = parse_queue_status
 -- Station Discovery (Phase 3) — Lazy TTL Cache
 --------------------------------------------------------------------------------
 
-local STATION_TTL = 3600  -- 1 hour in seconds
+-- Station lists come from a local media-database query, so re-reading them is
+-- cheap. A short TTL means favorites added or removed on the controller show
+-- up within a few minutes without a driver restart.
+local STATION_TTL = 300  -- 5 minutes in seconds
 -- {[device_id] = {stations = [...], timestamp = os.time()}}
 local _station_cache = {}
+
+--- Clear the station cache so the next get_media re-reads favorites.
+-- Called from the driver's device-cache refresh (REFRESH_DEVICES /
+-- RefreshDeviceCache) so a manual refresh also picks up new favorites.
+function M.clear_station_cache()
+    _station_cache = {}
+end
 
 --- Discover broadcast audio stations for an MSP source device (uncached)
 -- @param device_id number MSP device proxy ID (e.g., TuneIn=20, Spotify=494)
