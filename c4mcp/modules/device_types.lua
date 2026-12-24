@@ -379,6 +379,53 @@ M.register("security", {
     end,
 })
 
+-- Thermostat helpers
+
+--- Read a setpoint as celsius, fahrenheit (nil, nil when the thermostat doesn't use it)
+-- The proxy leaves unused setpoints at 0 in both scales, which can't be a real
+-- reading (0C is 32F), so that is treated as "not set".
+local function read_setpoint(vars, prefix)
+    local c = tonumber(M.try_get_var(vars, prefix .. "_SETPOINT_C"))
+    local f = tonumber(M.try_get_var(vars, prefix .. "_SETPOINT_F"))
+    if (c or 0) == 0 and (f or 0) == 0 then return nil, nil end
+    if not f then f = math.floor((c * 9 / 5 + 32) * 10 + 0.5) / 10 end
+    if not c then c = math.floor(((f - 32) * 5 / 9) * 10 + 0.5) / 10 end
+    return c, f
+end
+
+--- Work out which setpoints a thermostat uses: "single", "heat", "cool" or "heat_cool"
+-- A Device Profile always wins. Otherwise: the has_single_setpoint capability,
+-- then can_heat/can_cool or the HVAC modes list (Control4 recommends modes over
+-- the can_* capabilities, so a False there proves nothing), then whichever
+-- setpoints hold a value.
+local function detect_setpoint_type(device_id, dev, vars)
+    local cfg = device_config.get_thermostat_config(device_id)
+    if cfg.user_configured then return cfg.setpoint_type end
+
+    local caps = dev.capabilities or {}
+    local function cap(name) return tostring(caps[name] or ""):lower() == "true" end
+    if cap("has_single_setpoint") then return "single" end
+
+    local single_set = read_setpoint(vars, "SINGLE") ~= nil
+    local heat_set = read_setpoint(vars, "HEAT") ~= nil
+    local cool_set = read_setpoint(vars, "COOL") ~= nil
+    -- Only the single setpoint is in use, whatever else the driver declares
+    if single_set and not heat_set and not cool_set then return "single" end
+
+    local heat, cool = cap("can_heat"), cap("can_cool")
+    for _, mode in ipairs(M.split_csv(M.try_get_var(vars, "HVAC_MODES_LIST") or "")) do
+        local name = mode:lower():match("^%s*(.-)%s*$")
+        if name == "heat" then heat = true elseif name == "cool" then cool = true end
+    end
+    if not heat and not cool and not single_set then
+        heat, cool = heat_set, cool_set
+    end
+    if heat and cool then return "heat_cool" end
+    if heat then return "heat" end
+    if cool then return "cool" end
+    return "single"
+end
+
 -- Thermostat (dynamic action schemas from variables)
 M.register("thermostat", {
     actions = {
@@ -409,21 +456,32 @@ M.register("thermostat", {
                     fahrenheit = setpoint * 9 / 5 + 32
                 end
                 local kelvin = celsius + 273.15
-                local tstat_cfg = device_config.get_thermostat_config(device_id)
+                local vars = C4:GetDeviceVariables(device_id)
+                local setpoint_type = detect_setpoint_type(device_id, dev, vars)
+                local target = args.setpoint_target and tostring(args.setpoint_target):lower() or nil
+                if target and target ~= "heat" and target ~= "cool" then
+                    return nil, "setpoint_target must be 'heat' or 'cool'"
+                end
                 local sp_command
-                if tstat_cfg.setpoint_type == "heat_cool" then
-                    local target = args.setpoint_target or "heat"
-                    if target == "cool" then
-                        sp_command = "SET_SETPOINT_COOL"
-                    else
-                        sp_command = "SET_SETPOINT_HEAT"
-                    end
-                elseif tstat_cfg.setpoint_type == "heat" then
-                    sp_command = "SET_SETPOINT_HEAT"
-                elseif tstat_cfg.setpoint_type == "cool" then
-                    sp_command = "SET_SETPOINT_COOL"
-                else
+                if setpoint_type == "single" then
                     sp_command = "SET_SETPOINT_SINGLE"
+                else
+                    if setpoint_type == "heat_cool" then
+                        if not target then
+                            -- Follow the current mode; in Auto or Off either could be meant
+                            local mode = tostring(M.try_get_var(vars, "HVAC_MODE") or ""):lower()
+                            if mode:find("heat", 1, true) then target = "heat"
+                            elseif mode:find("cool", 1, true) then target = "cool"
+                            else
+                                return nil, "This thermostat has separate heat and cool setpoints: add setpoint_target 'heat' or 'cool'"
+                            end
+                        end
+                    elseif target and target ~= setpoint_type then
+                        return nil, "This thermostat only has a " .. setpoint_type .. " setpoint"
+                    else
+                        target = setpoint_type
+                    end
+                    sp_command = target == "cool" and "SET_SETPOINT_COOL" or "SET_SETPOINT_HEAT"
                 end
                 return send_cmd(device_id, sp_command, {
                     CELSIUS = celsius,
@@ -455,7 +513,6 @@ M.register("thermostat", {
         local hold_modes = split_csv(get_var(vars, "HOLD_MODES_LIST", device_id) or "")
         local fan_modes = split_csv(get_var(vars, "FAN_MODES_LIST", device_id) or "")
         local hvac_mode = get_var(vars, "HVAC_MODE", device_id)
-        local is_off = (hvac_mode == "Off")
         local caps = dev.capabilities or {}
 
         local state = {
@@ -487,9 +544,8 @@ M.register("thermostat", {
             actions.set_mode = { params = { mode = { type = "enum", values = hvac_modes } } }
         end
 
-        -- Determine setpoint type from Device Profile config (defaults to "single")
-        local tstat_cfg = device_config.get_thermostat_config(device_id)
-        local setpoint_type = tstat_cfg.setpoint_type
+        -- Setpoint type: Device Profile if set, otherwise detected
+        local setpoint_type = detect_setpoint_type(device_id, dev, vars)
 
         -- Setpoint range from capabilities, with fallbacks
         local sp_min = 5
@@ -509,8 +565,13 @@ M.register("thermostat", {
         end
 
         -- Setpoint action (always available)
+        -- Range is given in the project scale, which is what set_setpoint assumes
+        if state.scale == "F" then
+            sp_min = math.floor(sp_min * 9 / 5 + 32 + 0.5)
+            sp_max = math.floor(sp_max * 9 / 5 + 32 + 0.5)
+        end
         local setpoint_params = {
-            setpoint = { type = "range", min = sp_min, max = sp_max },
+            setpoint = { type = "range", min = sp_min, max = sp_max, unit = state.scale },
             scale = { type = "enum", values = {"C", "F"} },
         }
         if setpoint_type == "heat_cool" then
@@ -539,19 +600,16 @@ M.register("thermostat", {
 
         state.controls.actions = actions
 
-        -- Setpoints (only when not off)
-        if not is_off then
-            state.setpoint_type = setpoint_type
-            if setpoint_type == "heat_cool" then
-                state.heat_setpoint_c = tonumber(get_var(vars, "HEAT_SETPOINT_C", device_id))
-                state.cool_setpoint_c = tonumber(get_var(vars, "COOL_SETPOINT_C", device_id))
-            elseif setpoint_type == "heat" then
-                state.heat_setpoint_c = tonumber(get_var(vars, "HEAT_SETPOINT_C", device_id))
-            elseif setpoint_type == "cool" then
-                state.cool_setpoint_c = tonumber(get_var(vars, "COOL_SETPOINT_C", device_id))
-            else -- "single"
-                state.single_setpoint_c = tonumber(get_var(vars, "SINGLE_SETPOINT_C", device_id))
-            end
+        -- Setpoints, also while off (hvac_mode shows that). Unused ones are left out.
+        state.setpoint_type = setpoint_type
+        if setpoint_type == "single" then
+            state.single_setpoint_c, state.single_setpoint_f = read_setpoint(vars, "SINGLE")
+        end
+        if setpoint_type == "heat" or setpoint_type == "heat_cool" then
+            state.heat_setpoint_c, state.heat_setpoint_f = read_setpoint(vars, "HEAT")
+        end
+        if setpoint_type == "cool" or setpoint_type == "heat_cool" then
+            state.cool_setpoint_c, state.cool_setpoint_f = read_setpoint(vars, "COOL")
         end
 
         return state

@@ -846,8 +846,9 @@ Follow these steps to configure device profiles:
    string, otherwise the command is sent to the proxy and silently ignored.
 
 4. For thermostats:
-   a. Ask about setpoint type:
-      - "single" (default) — uses SINGLE_SETPOINT_C, sends SET_SETPOINT_SINGLE
+   a. Setpoint type is detected automatically. Only set it if get_devices
+      shows the wrong setpoint_type:
+      - "single" — uses SINGLE_SETPOINT_C, sends SET_SETPOINT_SINGLE
       - "heat" — uses HEAT_SETPOINT_C only, sends SET_SETPOINT_HEAT
       - "cool" — uses COOL_SETPOINT_C only, sends SET_SETPOINT_COOL
       - "heat_cool" — uses both HEAT_SETPOINT_C + COOL_SETPOINT_C, sends SET_SETPOINT_HEAT/COOL with target selection
