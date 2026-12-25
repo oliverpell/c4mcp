@@ -89,8 +89,14 @@
   <dt>Write Control Mode <em>(Allow All / Allowlist / Blocklist, default Blocklist)</em></dt>
   <dd>Controls which devices can receive commands. See <a href="#write-control">Write Control</a> section.</dd>
 
-  <dt>Write Control Devices</dt>
-  <dd>Device selection list for Allowlist/Blocklist mode.</dd>
+  <dt>Block Scenes with Blocked Lights <em>(Yes/No, default Yes)</em></dt>
+  <dd>Whether the AI can run a lighting scene that includes a light it isn't allowed to control. See <a href="#scenes-write-control">Scenes and blocked lights</a>.</dd>
+
+  <dt>Allow List <em>(shown in Allowlist mode)</em></dt>
+  <dd>Select the devices the AI <strong>can</strong> control. Everything else is blocked.</dd>
+
+  <dt>Block List <em>(shown in Blocklist mode)</em></dt>
+  <dd>Select the devices the AI <strong>can't</strong> control, including individual lights. Everything else is allowed.</dd>
 
   <dt>Device Profiles</dt>
   <dd>JSON configuration for custom devices and thermostats. See <a href="#device-profiles">Device Profiles</a> section.</dd>
@@ -114,7 +120,7 @@
   <dd>Re-reads the project to pick up newly added or removed devices. In Blocklist mode, new devices that are not lights, thermostats or blinds are added to the blocklist.</dd>
 
   <dt>Reset Write Control to Default</dt>
-  <dd>Sets Write Control Mode to Blocklist and rebuilds Write Control Devices with every device that is not a light, thermostat or blind. See <a href="#write-control">Write Control</a>.</dd>
+  <dd>Sets Write Control Mode to Blocklist and rebuilds the Block List with every device that is not a light, thermostat or blind. See <a href="#write-control">Write Control</a>.</dd>
 
   <dt>Test MCP Response</dt>
   <dd>Sends a ping to the MCP layer and shows "MCP OK" in Status if successful.</dd>
@@ -228,18 +234,40 @@ sudo update-ca-certificates</pre>
   <dt>Allow All</dt>
   <dd>All devices can be controlled.</dd>
   <dt>Allowlist</dt>
-  <dd>Only devices selected in Write Control Devices can be controlled.</dd>
+  <dd>Only devices selected in the <strong>Allow List</strong> property can be controlled. An empty list allows nothing.</dd>
   <dt>Blocklist <em>(default)</em></dt>
-  <dd>All devices <em>except</em> those selected in Write Control Devices can be controlled.</dd>
+  <dd>All devices <em>except</em> those selected in the <strong>Block List</strong> property can be controlled. To block one light, just add that light.</dd>
 </dl>
 
-<p><strong>Default blocklist.</strong> On a new install the driver fills Write Control Devices with every device that is not a light, thermostat or blind: locks, security panels, relays (garage doors, gates), custom devices (buttons, timers, scenes), door stations, sensors and cameras. Only lights, thermostats and blinds can be controlled until you remove devices from the list.</p>
+<p><strong>Two separate lists.</strong> Composer shows only the list for the current mode. Each list is kept when you change modes, so blocked devices never become allowed ones. If the property list doesn't update after changing the mode, select another driver and come back.</p>
+
+<p><strong>Default blocklist.</strong> On a new install the driver fills the Block List with every device that is not a light, thermostat or blind: locks, security panels, relays (garage doors, gates), custom devices (buttons, timers, scenes), door stations, sensors and cameras. Only lights, thermostats and blinds can be controlled until you remove devices from the list.</p>
 
 <p><strong>New devices.</strong> In Blocklist mode, each device added to the project later is put on the blocklist the first time the driver sees it (at driver start, or on Refresh Device Cache), unless it is a light, thermostat or blind. Devices you remove from the list stay removed.</p>
 
-<p><strong>Upgrades.</strong> Updating from an earlier version keeps your existing Write Control settings. If you were already using Blocklist with your own list, that list is kept and only devices added afterwards are blocked automatically. Use <strong>Reset Write Control to Default</strong> to switch to the default blocklist.</p>
+<p><strong>Upgrades.</strong> Updating from an earlier version keeps your existing Write Control settings: the old Write Control Devices list is moved to the list for the mode you were using. If you were already using Blocklist with your own list, that list is kept and only devices added afterwards are blocked automatically. Use <strong>Reset Write Control to Default</strong> to switch to the default blocklist.</p>
 
 <p>Use Allowlist mode to restrict the AI to specific devices (e.g. only lights). Media control is not affected.</p>
+
+<h3 id="scenes-write-control">Scenes and blocked lights</h3>
+
+<p>A lighting scene changes several lights at once, and some of them may be lights the AI isn't allowed to control: on the list in Blocklist mode, or not on it in Allowlist mode. The <strong>Block Scenes with Blocked Lights</strong> property decides what happens:</p>
+
+<dl>
+  <dt>Yes <em>(default)</em></dt>
+  <dd>The AI can't run a scene that would change a blocked light. The whole scene is refused, not just that light, and the reply names the blocked lights. Choose this if a blocked light must never be changed by the AI.</dd>
+  <dt>No</dt>
+  <dd>The AI can run any scene, including ones that change blocked lights. It still can't control those lights directly. Choose this if you trust your scenes as they were programmed and only want to stop the AI adjusting certain lights on its own.</dd>
+</dl>
+
+<p><strong>Example:</strong> the aquarium light is blocked, and the "Goodnight" scene turns it off along with everything else. With <strong>Yes</strong>, "run Goodnight" is refused. With <strong>No</strong>, Goodnight runs and turns the aquarium light off, but "turn off the aquarium light" is still refused.</p>
+
+<ul>
+  <li>Turning a scene off runs its toggle scene, so the toggle scene's lights are the ones checked.</li>
+  <li>With Write Control Mode set to Allow All, no lights are blocked and this property has no effect.</li>
+  <li>Lights that are only hidden from the navigators don't block a scene.</li>
+  <li>This applies only to the AI. Keypads, the Control4 app and Composer programming can always run every scene.</li>
+</ul>
 
 <h2>MCP Tools</h2>
 
@@ -253,6 +281,9 @@ sudo update-ca-certificates</pre>
 
   <dt><code>get_devices</code></dt>
   <dd>List devices with live state. Supports filtering by <code>device_id</code> (single device), <code>room_id</code>, or <code>device_type</code>. Use <code>state_fields</code> to limit which state fields are returned. Always includes <code>controls.actions</code> showing available commands for each device.</dd>
+
+  <dt><code>get_scenes</code></dt>
+  <dd>List Advanced Lighting scenes: rooms, whether each is active (for scenes that track their lights), its toggle scene, and any <code>blocked_lights</code> that stop the AI running it. Optional <code>room</code> filter.</dd>
 
   <dt><code>get_device_profiles</code></dt>
   <dd>Show current Device Profiles configuration and count of built-in profiles.</dd>
@@ -269,6 +300,9 @@ sudo update-ca-certificates</pre>
 
   <dt><code>control_devices</code></dt>
   <dd>Batch control. Accepts an array of <code>{device_id, action, params}</code> operations (max 20 per call). Returns per-device results with a summary.</dd>
+
+  <dt><code>control_scene</code></dt>
+  <dd>Activate or deactivate an Advanced Lighting scene by <code>scene</code> (name) or <code>scene_id</code>. See <a href="#scenes-write-control">Scenes and blocked lights</a>.</dd>
 
   <dt><code>set_device_profiles</code></dt>
   <dd>Write new Device Profiles JSON configuration.</dd>
@@ -288,7 +322,7 @@ sudo update-ca-certificates</pre>
 <table>
 <tr><th>Type</th><th>Actions</th><th>State</th></tr>
 <tr><td><strong>light</strong></td><td><code>on</code>, <code>off</code>, <code>toggle</code>, <code>set_level</code> (0&ndash;100), <code>set_color</code> (if capable)</td><td><code>power</code>, <code>level</code> (dimmable only)</td></tr>
-<tr><td><strong>thermostat</strong></td><td><code>set_mode</code>, <code>set_setpoint</code> (with scale C/F), <code>set_fan</code>, <code>set_hold</code>, plus custom profile actions</td><td><code>temperature_c</code>, <code>temperature_f</code>, <code>hvac_mode</code>, <code>hvac_state</code>, <code>hold_mode</code>, setpoints, optionally <code>humidity</code> and <code>outdoor_temperature</code></td></tr>
+<tr><td><strong>thermostat</strong></td><td><code>set_mode</code>, <code>set_setpoint</code> (with scale C/F), <code>set_fan</code>, <code>set_hold</code>, plus custom profile actions</td><td><code>temperature_c</code>, <code>temperature_f</code>, <code>hvac_mode</code>, <code>hvac_state</code>, <code>hold_mode</code>, <code>setpoint_type</code>, <code>heat_setpoint_c/f</code>, <code>cool_setpoint_c/f</code> or <code>single_setpoint_c/f</code>, optionally <code>humidity</code> and <code>outdoor_temperature</code></td></tr>
 <tr><td><strong>blind</strong></td><td><code>open</code>, <code>close</code>, <code>stop</code> (if capable), <code>set_level</code> (0&ndash;100)</td><td><code>level</code>, <code>moving</code></td></tr>
 <tr><td><strong>lock</strong></td><td><code>lock</code>, <code>unlock</code></td><td><code>locked</code>, <code>battery</code></td></tr>
 <tr><td><strong>relay</strong></td><td><code>open</code>, <code>close</code>, <code>toggle</code>, <code>trigger</code> (with <code>duration_ms</code>)</td><td><code>state</code></td></tr>
@@ -360,7 +394,7 @@ sudo update-ca-certificates</pre>
   <dt>extra_vars</dt>
   <dd>Array of extra variable names to include in device state (e.g. <code>["COUNTDOWN", "RUNTIME"]</code>).</dd>
   <dt>setpoint_type</dt>
-  <dd>Thermostats only: <code>"single"</code> (default), <code>"heat"</code>, <code>"cool"</code>, or <code>"heat_cool"</code>.</dd>
+  <dd>Thermostats only: <code>"single"</code>, <code>"heat"</code>, <code>"cool"</code>, or <code>"heat_cool"</code>. Detected automatically when not set.</dd>
 </dl>
 
 <h3>Compact Action Syntax</h3>
@@ -399,7 +433,7 @@ sudo update-ca-certificates</pre>
   }
 }</pre>
 
-<p>Setpoint types:</p>
+<p>The setpoint type is detected from the thermostat's capabilities, HVAC modes and current setpoints. Set <code>setpoint_type</code> only to override it:</p>
 <dl>
   <dt><code>"single"</code> <em>(default)</em></dt>
   <dd>Single setpoint, sends SET_SETPOINT_SINGLE.</dd>
