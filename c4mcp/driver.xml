@@ -101,6 +101,15 @@
         <default>Blocklist</default>
       </property>
       <property>
+        <name>Block Scenes with Blocked Lights</name>
+        <type>LIST</type>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <default>Yes</default>
+      </property>
+      <property>
         <name>Write Control Devices</name>
         <type>DEVICE_SELECTOR</type>
         <items>

@@ -5,6 +5,7 @@
 local c4_home = require("modules.c4_home")
 local control_mod = require("modules.control")
 local c4_media = require("modules.c4_media")
+local c4_scenes = require("modules.c4_scenes")
 local device_config = require("modules.device_config")
 require("modules.device_types")  -- load type handler registry
 local mcp_server_mod = require("modules.mcp_server")
@@ -53,6 +54,7 @@ local function build_mcp_server()
     c4_home.register_resources(_mcp)
     control_mod.register_control_tools(_mcp)
     c4_media.register_media_tools(_mcp)
+    c4_scenes.register_scene_tools(_mcp)
     return _mcp
 end
 
@@ -260,6 +262,7 @@ function OnDriverLateInit()
     if (Properties["Last Generated Key"] or "") ~= "" then clear_last_generated_key() end
     migrate_api_keys()
     device_config.load_config(Properties["Device Profiles"] or "")
+    c4_scenes.set_block_scenes((Properties["Block Scenes with Blocked Lights"] or "Yes") ~= "No")
     control_mod.set_write_control_mode(Properties["Write Control Mode"] or "Blocklist")
     apply_write_control_devices(Properties["Write Control Devices"])
     refresh_devices()
@@ -318,6 +321,10 @@ end
 
 ON_PROPERTY_CHANGED["Write Control Devices"] = function(value)
     apply_write_control_devices(value)
+end
+
+ON_PROPERTY_CHANGED["Block Scenes with Blocked Lights"] = function(value)
+    c4_scenes.set_block_scenes((value or "Yes") ~= "No")
 end
 
 function ExecuteCommand(strCommand, tParams)
