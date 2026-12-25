@@ -114,10 +114,10 @@ local function build_floor_lookup(root)
     return room_to_floor
 end
 
---- Refresh the device and room caches from C4:GetProjectItems()
 -- Incremented on every refresh so dependent caches (e.g. lighting scenes) know to reload
 M.cache_generation = 0
 
+--- Refresh the device and room caches from C4:GetProjectItems()
 function M.refresh_cache()
     M.cache_generation = M.cache_generation + 1
     _rooms = {}

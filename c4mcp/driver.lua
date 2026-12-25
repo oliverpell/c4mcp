@@ -262,6 +262,7 @@ function OnDriverLateInit()
     if (Properties["Last Generated Key"] or "") ~= "" then clear_last_generated_key() end
     migrate_api_keys()
     device_config.load_config(Properties["Device Profiles"] or "")
+    c4_scenes.set_block_scenes((Properties["Block Scenes with Blocked Lights"] or "Yes") ~= "No")
     control_mod.set_write_control_mode(Properties["Write Control Mode"] or "Blocklist")
     apply_write_control_devices(Properties["Write Control Devices"])
     refresh_devices()
@@ -320,6 +321,10 @@ end
 
 ON_PROPERTY_CHANGED["Write Control Devices"] = function(value)
     apply_write_control_devices(value)
+end
+
+ON_PROPERTY_CHANGED["Block Scenes with Blocked Lights"] = function(value)
+    c4_scenes.set_block_scenes((value or "Yes") ~= "No")
 end
 
 function ExecuteCommand(strCommand, tParams)

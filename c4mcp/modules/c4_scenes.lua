@@ -7,6 +7,7 @@
 -- command the Control4 app sends (verified on a real controller).
 
 local c4_home = require("modules.c4_home")
+local control = require("modules.control")
 
 local M = {}
 
@@ -15,6 +16,7 @@ local AGENT_C4I = "control4_agent_adv_lighting.c4i"
 local _generation = -1
 local _agent_id = nil
 local _scenes = {}   -- array of {scene_id, name, member_ids, toggle}
+local _block_scenes = true   -- "Block Scenes with Blocked Lights" property
 
 local function xml_unescape(s)
     s = s:gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", "\""):gsub("&apos;", "'")
@@ -208,6 +210,26 @@ function M.get_scene_by_id(id)
     return nil
 end
 
+--- Set from the "Block Scenes with Blocked Lights" property
+function M.set_block_scenes(enabled)
+    _block_scenes = enabled and true or false
+end
+
+--- Names of a scene's lights that Write Control blocks (empty when the
+-- property is No). Only the Write Control list counts, not navigator visibility:
+-- scenes commonly include loads that are hidden from the navigators.
+function M.blocked_lights(scene)
+    local names = {}
+    if not _block_scenes or not scene then return names end
+    for _, id in ipairs(scene.member_ids) do
+        if not control.is_write_allowed(id) then
+            local dev = c4_home.get_device(id)
+            names[#names + 1] = dev and dev.name or ("device " .. id)
+        end
+    end
+    return names
+end
+
 function M.list_scenes(room_filter)
     ensure_loaded()
     local out = {}
@@ -226,10 +248,12 @@ function M.list_scenes(room_filter)
         if keep then
             local active, why = M.scene_active(sc, cache)
             local tog = sc.toggle_id and M.get_scene_by_id(sc.toggle_id)
+            local blocked = M.blocked_lights(sc)
             out[#out + 1] = { scene_id = sc.scene_id, name = sc.name, rooms = rooms,
                 light_count = #sc.member_ids, toggle = sc.toggle or nil,
                 active = active, active_note = (active == nil and why ~= "not a tracking scene") and why or nil,
-                toggle_scene = tog and tog.name or nil }
+                toggle_scene = tog and tog.name or nil,
+                blocked_lights = #blocked > 0 and blocked or nil }
         end
     end
     return out
@@ -255,7 +279,8 @@ function M.register_scene_tools(mcp_server)
         if not M.agent_id() then return err("No Advanced Lighting agent found in this project") end
         return { scenes = M.list_scenes(args.room),
             note = "active is computed like Control4 does for tracking scenes (tracked lights at their scene condition). "
-                .. "It is null for scenes that don't track their lights. toggle_scene is what runs when the scene is deactivated." }
+                .. "It is null for scenes that don't track their lights. toggle_scene is what runs when the scene is deactivated. "
+                .. "A scene with blocked_lights can't be activated here: it includes lights blocked by the driver's Write Control setting." }
     end, "read")
 
     mcp_server:register_tool("control_scene", {
@@ -285,6 +310,14 @@ function M.register_scene_tools(mcp_server)
             if not sc then return err(e) end
         else
             return err("scene (name) or scene_id is required")
+        end
+        -- Deactivating runs the toggle scene, so that is the one whose lights matter
+        local runs = sc
+        if action == "deactivate" then runs = sc.toggle_id and M.get_scene_by_id(sc.toggle_id) end
+        local blocked = M.blocked_lights(runs)
+        if #blocked > 0 then
+            return err("Scene '" .. sc.name .. "' was not " .. action .. "d: it would change lights blocked by the driver's Write Control setting ("
+                .. table.concat(blocked, ", ") .. "). Only the home owner can allow it, in Composer Pro")
         end
         local cmd = action == "activate" and "ACTIVATE_SCENE" or "DEACTIVATE_SCENE"
         C4:SendToDevice(agent, cmd, { SCENE_ID = tostring(sc.scene_id) })
