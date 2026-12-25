@@ -220,8 +220,43 @@ local function parse_device_ids(value)
     return ids
 end
 
-local function apply_write_control_devices(value)
-    control_mod.set_write_control_devices(parse_device_ids(value))
+-- Allowlist and Blocklist each have their own list, so changing the mode never
+-- turns blocked devices into allowed ones. "Write Control Devices" is the single
+-- list used before; it stays in driver.xml, hidden, so its value can be carried over.
+local LEGACY_LIST = "Write Control Devices"
+
+local function set_property(name, value)
+    C4:UpdateProperty(name, value)
+    if Properties then Properties[name] = value end
+end
+
+--- Enforce the list for the current mode, and show only that one in Composer
+local function apply_write_lists()
+    local mode = Properties["Write Control Mode"] or "Blocklist"
+    local list = mode == "Allowlist" and "Allow List" or "Block List"
+    control_mod.set_write_control_devices(parse_device_ids(Properties[list]))
+    control_mod.set_write_control_mode(mode)
+    pcall(C4.SetPropertyAttribs, C4, "Allow List", mode == "Allowlist" and 0 or 1)
+    pcall(C4.SetPropertyAttribs, C4, "Block List", mode == "Blocklist" and 0 or 1)
+    pcall(C4.SetPropertyAttribs, C4, LEGACY_LIST, 1)
+end
+
+--- Once: move the old single list into the list for the mode it was used with
+local function migrate_write_lists()
+    if C4:PersistGetValue("write_lists_migrated") then return end
+    local mode = Properties["Write Control Mode"] or "Blocklist"
+    local old = Properties[LEGACY_LIST] or ""
+    if mode == "Blocklist" then
+        if old ~= "" and (Properties["Block List"] or "") == "" then set_property("Block List", old) end
+    else
+        if mode == "Allowlist" and old ~= "" and (Properties["Allow List"] or "") == "" then
+            set_property("Allow List", old)
+        end
+        -- The Block List starts empty here: forget which devices were seen, so that
+        -- choosing Blocklist later fills in the default instead of blocking nothing
+        C4:PersistDeleteValue("write_control_seen")
+    end
+    C4:PersistSetValue("write_lists_migrated", true)
 end
 
 --- In Blocklist mode, add devices not seen before that are not a safe type
@@ -229,14 +264,13 @@ end
 local function sync_default_blocklist(reset)
     if not reset and Properties["Write Control Mode"] ~= "Blocklist" then return end
     local seen = (not reset) and C4:PersistGetValue("write_control_seen") or nil
-    local current = reset and {} or parse_device_ids(Properties["Write Control Devices"])
+    local current = reset and {} or parse_device_ids(Properties["Block List"])
     local ids, new_seen, changed = control_mod.update_default_blocklist(c4_home.list_devices(), current, seen)
     C4:PersistSetValue("write_control_seen", new_seen)
     if changed or reset then
         local value = table.concat(ids, ",")
-        C4:UpdateProperty("Write Control Devices", value)
-        if Properties then Properties["Write Control Devices"] = value end
-        apply_write_control_devices(value)
+        set_property("Block List", value)
+        apply_write_lists()
         C4:ErrorLog("[c4mcp] Write Control blocklist now " .. #ids .. " device(s)")
     end
 end
@@ -263,8 +297,8 @@ function OnDriverLateInit()
     migrate_api_keys()
     device_config.load_config(Properties["Device Profiles"] or "")
     c4_scenes.set_block_scenes((Properties["Block Scenes with Blocked Lights"] or "Yes") ~= "No")
-    control_mod.set_write_control_mode(Properties["Write Control Mode"] or "Blocklist")
-    apply_write_control_devices(Properties["Write Control Devices"])
+    migrate_write_lists()
+    apply_write_lists()
     refresh_devices()
     start_server()
     start_watchdog()
@@ -314,13 +348,18 @@ ON_PROPERTY_CHANGED["Device Profiles"] = function(value)
     device_config.load_config(value)
 end
 
-ON_PROPERTY_CHANGED["Write Control Mode"] = function(value)
-    control_mod.set_write_control_mode(value)
+ON_PROPERTY_CHANGED["Write Control Mode"] = function()
+    -- Fill in the default blocklist first, so nothing is briefly unprotected
     sync_default_blocklist(false)
+    apply_write_lists()
 end
 
-ON_PROPERTY_CHANGED["Write Control Devices"] = function(value)
-    apply_write_control_devices(value)
+ON_PROPERTY_CHANGED["Allow List"] = function()
+    apply_write_lists()
+end
+
+ON_PROPERTY_CHANGED["Block List"] = function()
+    apply_write_lists()
 end
 
 ON_PROPERTY_CHANGED["Block Scenes with Blocked Lights"] = function(value)
@@ -346,9 +385,7 @@ EX_CMDS["RefreshDeviceCache"] = function()
 end
 
 EX_CMDS["ResetWriteControl"] = function()
-    C4:UpdateProperty("Write Control Mode", "Blocklist")
-    if Properties then Properties["Write Control Mode"] = "Blocklist" end
-    control_mod.set_write_control_mode("Blocklist")
+    set_property("Write Control Mode", "Blocklist")
     c4_home.refresh_cache()
     sync_default_blocklist(true)
 end

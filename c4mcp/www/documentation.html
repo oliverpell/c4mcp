@@ -92,8 +92,11 @@
   <dt>Block Scenes with Blocked Lights <em>(Yes/No, default Yes)</em></dt>
   <dd>Whether the AI can run a lighting scene that includes a light it isn't allowed to control. See <a href="#scenes-write-control">Scenes and blocked lights</a>.</dd>
 
-  <dt>Write Control Devices</dt>
-  <dd>Device selection list for Allowlist/Blocklist mode.</dd>
+  <dt>Allow List <em>(shown in Allowlist mode)</em></dt>
+  <dd>Select the devices the AI <strong>can</strong> control. Everything else is blocked.</dd>
+
+  <dt>Block List <em>(shown in Blocklist mode)</em></dt>
+  <dd>Select the devices the AI <strong>can't</strong> control, including individual lights. Everything else is allowed.</dd>
 
   <dt>Device Profiles</dt>
   <dd>JSON configuration for custom devices and thermostats. See <a href="#device-profiles">Device Profiles</a> section.</dd>
@@ -117,7 +120,7 @@
   <dd>Re-reads the project to pick up newly added or removed devices. In Blocklist mode, new devices that are not lights, thermostats or blinds are added to the blocklist.</dd>
 
   <dt>Reset Write Control to Default</dt>
-  <dd>Sets Write Control Mode to Blocklist and rebuilds Write Control Devices with every device that is not a light, thermostat or blind. See <a href="#write-control">Write Control</a>.</dd>
+  <dd>Sets Write Control Mode to Blocklist and rebuilds the Block List with every device that is not a light, thermostat or blind. See <a href="#write-control">Write Control</a>.</dd>
 
   <dt>Test MCP Response</dt>
   <dd>Sends a ping to the MCP layer and shows "MCP OK" in Status if successful.</dd>
@@ -231,16 +234,18 @@ sudo update-ca-certificates</pre>
   <dt>Allow All</dt>
   <dd>All devices can be controlled.</dd>
   <dt>Allowlist</dt>
-  <dd>Only devices selected in Write Control Devices can be controlled.</dd>
+  <dd>Only devices selected in the <strong>Allow List</strong> property can be controlled. An empty list allows nothing.</dd>
   <dt>Blocklist <em>(default)</em></dt>
-  <dd>All devices <em>except</em> those selected in Write Control Devices can be controlled.</dd>
+  <dd>All devices <em>except</em> those selected in the <strong>Block List</strong> property can be controlled. To block one light, just add that light.</dd>
 </dl>
 
-<p><strong>Default blocklist.</strong> On a new install the driver fills Write Control Devices with every device that is not a light, thermostat or blind: locks, security panels, relays (garage doors, gates), custom devices (buttons, timers, scenes), door stations, sensors and cameras. Only lights, thermostats and blinds can be controlled until you remove devices from the list.</p>
+<p><strong>Two separate lists.</strong> Composer shows only the list for the current mode. Each list is kept when you change modes, so blocked devices never become allowed ones. If the property list doesn't update after changing the mode, select another driver and come back.</p>
+
+<p><strong>Default blocklist.</strong> On a new install the driver fills the Block List with every device that is not a light, thermostat or blind: locks, security panels, relays (garage doors, gates), custom devices (buttons, timers, scenes), door stations, sensors and cameras. Only lights, thermostats and blinds can be controlled until you remove devices from the list.</p>
 
 <p><strong>New devices.</strong> In Blocklist mode, each device added to the project later is put on the blocklist the first time the driver sees it (at driver start, or on Refresh Device Cache), unless it is a light, thermostat or blind. Devices you remove from the list stay removed.</p>
 
-<p><strong>Upgrades.</strong> Updating from an earlier version keeps your existing Write Control settings. If you were already using Blocklist with your own list, that list is kept and only devices added afterwards are blocked automatically. Use <strong>Reset Write Control to Default</strong> to switch to the default blocklist.</p>
+<p><strong>Upgrades.</strong> Updating from an earlier version keeps your existing Write Control settings: the old Write Control Devices list is moved to the list for the mode you were using. If you were already using Blocklist with your own list, that list is kept and only devices added afterwards are blocked automatically. Use <strong>Reset Write Control to Default</strong> to switch to the default blocklist.</p>
 
 <p>Use Allowlist mode to restrict the AI to specific devices (e.g. only lights). Media control is not affected.</p>
 
